@@ -182,6 +182,10 @@ async function refresh(): Promise<void> {
       const snapshot = await request<Snapshot>({ type: 'snapshot' });
       if (dragSelection.pending()) { refreshAgain = true; return; }
       tabs = snapshot.tabs;
+      const unavailable = snapshot.unavailableTabs ?? 0;
+      const notice = element('unavailable-tabs');
+      notice.hidden = unavailable === 0;
+      notice.textContent = unavailable ? `${unavailable} blank or unavailable tab${unavailable === 1 ? '' : 's'} omitted. Zen can report mirrored tabs as about:blank; closing a mirror can close the original across windows. Open the original tab in the browser to make its URL available.` : '';
       preferences = snapshot.preferences;
       containers = snapshot.containers;
       groupingAvailable = snapshot.groupingAvailable ?? false;

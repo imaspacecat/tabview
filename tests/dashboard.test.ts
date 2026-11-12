@@ -52,6 +52,20 @@ async function dashboard(snapshot: Snapshot, batches: RecoveryBatch[] = [], rest
   return { dom, window, messages, notify: () => notify(), settle, shortcut: () => shortcut };
 }
 
+test('dashboard explains omitted mirror tabs and clears the notice when URLs become available', async () => {
+  const snapshot: Snapshot = { tabs: [tab(1)], unavailableTabs: 70, preferences: { group: 'none', topics: [] }, containers: false };
+  const { dom, window, notify, settle } = await dashboard(snapshot);
+  const notice = window.document.querySelector<HTMLElement>('#unavailable-tabs')!;
+  assert.equal(notice.hidden, false);
+  assert.match(notice.textContent!, /70 blank or unavailable tabs omitted/);
+  assert.match(notice.textContent!, /across windows/);
+  assert.equal(window.document.querySelectorAll('.tab-row').length, 1);
+  snapshot.unavailableTabs = 0;
+  notify(); await settle();
+  assert.equal(notice.hidden, true);
+  dom.window.close();
+});
+
 test('dashboard supports search, selection, preview isolation, and normal Tab navigation', async () => {
   const snapshot: Snapshot = { tabs: [tab(1, { title: 'Firefox docs', lastAccessed: 20 }), tab(2, { title: 'Firefox issue', lastAccessed: 10 }), tab(3, { pinned: true })], preferences: { group: 'none', topics: [], layout: 'list' }, containers: false };
   const { dom, window, messages, notify, settle } = await dashboard(snapshot);

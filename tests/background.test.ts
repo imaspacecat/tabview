@@ -64,8 +64,27 @@ test('background reconciles browser state, survives a fresh process, and guards 
     };
   }
   let background = boot();
+  const placeholders = [
+    raw(20, { url: 'about:blank', title: 'about:blank', discarded: true, favIconUrl: 'https://example.com/favicon.ico' }),
+    raw(21, { url: 'about:blank', title: 'Tabview', discarded: false }),
+    raw(22, { url: undefined }),
+    raw(23, { url: '' }),
+    raw(24, { url: 'about:blank#mirror', discarded: true }),
+  ];
+  placeholders.forEach(tab => live.set(tab.id!, tab));
   const first = await background.rpc<Snapshot>({ type: 'snapshot' });
   assert.deepEqual(first.tabs.map(tab => tab.id), [1, 2]);
+  assert.equal(first.unavailableTabs, placeholders.length);
+  for (const placeholder of placeholders) {
+    sessionValues.set(placeholder.id!, { key: 'mirror-key' });
+    const result = await background.rpc<{ skipped: number; closed: number }>({ type: 'close', targets: [{ id: placeholder.id!, key: 'mirror-key', url: placeholder.url ?? '' }], includePinned: true, includeAudible: true });
+    assert.equal(result.closed, 0);
+    assert.equal(result.skipped, 1);
+    assert.ok(live.has(placeholder.id!));
+    await assert.rejects(background.rpc({ type: 'activate', id: placeholder.id! }), /no longer available/);
+  }
+  placeholders.forEach(tab => live.delete(tab.id!));
+  assert.equal((await background.rpc<Snapshot>({ type: 'snapshot' })).unavailableTabs, 0);
   assert.equal(first.tabs[0].openedAt, undefined, 'existing tabs must not get invented creation dates');
   assert.equal(first.tabs[1].openedAt, 12345);
   live.set(5, raw(5, { hidden: true, discarded: true }));
@@ -74,6 +93,16 @@ test('background reconciles browser state, survives a fresh process, and guards 
   assert.ok(snapshot.tabs.find(tab => tab.id === 5)!.openedAt);
   assert.equal(snapshot.tabs.find(tab => tab.id === 5)!.hidden, true);
   const target = snapshot.tabs.find(tab => tab.id === 5)!;
+  const save = background.api.storage.local.set;
+  background.api.storage.local.set = async values => {
+    await save(values);
+    if ('tabview.recovery.v1' in values) live.get(5)!.url = 'about:blank';
+  };
+  const skipped = await background.rpc<{ skipped: number; closed: number }>({ type: 'close', targets: [target], includePinned: false, includeAudible: false });
+  assert.equal(skipped.closed, 0);
+  assert.ok(live.has(5), 'a tab becoming a mirror after journaling must stay open');
+  background.api.storage.local.set = save;
+  live.get(5)!.url = target.url;
   await background.rpc({ type: 'close', targets: [target], includePinned: false, includeAudible: false });
   assert.equal(live.has(5), false);
   await background.rpc({ type: 'close', targets: [{ id: 4, key: 'anything', url }], includePinned: true, includeAudible: true });
@@ -98,6 +127,12 @@ test('background reconciles browser state, survives a fresh process, and guards 
   const result = await background.rpc<{ reopened: number; failed: number }>({ type: 'restore', id: batches[0].id, windowId: 1 });
   assert.equal(result.failed, 1);
   assert.equal(result.reopened, 0);
+  storage['tabview.recovery.v1'] = [{ id: 'old-mirror', createdAt: 1, entries: [{ tab: { ...containerTab, url: 'about:blank' }, status: 'closed' }] }];
+  const count = live.size;
+  const blankRestore = await background.rpc<{ reopened: number; failed: number }>({ type: 'restore', id: 'old-mirror', windowId: 1 });
+  assert.equal(blankRestore.reopened, 0);
+  assert.equal(blankRestore.failed, 1);
+  assert.equal(live.size, count, 'old mirror recovery must not create a misleading blank tab');
 });
 
 test('native grouping validates scope, moves across windows, unpins, names new groups, and reports naming failures', async () => {
@@ -154,6 +189,9 @@ test('native grouping validates scope, moves across windows, unpins, names new g
   live.get(1)!.url = 'https://changed.test';
   await assert.rejects(rpc(request), /Selected tabs changed/);
   assert.equal(calls.length, 0);
+  live.get(1)!.url = 'about:blank';
+  await assert.rejects(rpc(request), /outside the dashboard scope/);
+  assert.equal(calls.length, 0, 'a mirror cannot be moved or grouped');
   live.get(1)!.url = targets[0].url;
   for (const id of [3, 4]) await assert.rejects(rpc({ ...request, targets: [{ id, key: 'bad', url: live.get(id)!.url! }] }), /outside the dashboard scope/);
   await assert.rejects(rpc({ ...request, destination: { groupId: 999 } }), /Missing group/);

@@ -15,6 +15,10 @@ works well with the [Advanced-Tab-Groups](https://github.com/Vertex-Mods/Advance
 - reopen closed tabs from local recovery
 - customizable keyboard shortcuts
 
+Blank tabs and tabs without a reported URL are omitted from the dashboard and cannot be closed or grouped through Tabview. Zen can expose window-sync mirrors as `about:blank`; closing these can close the original tabs across windows. Tabview shows a notice when it omits these entries. Open the original tab in the browser to make its URL available.
+
+If an earlier version closed these entries, use the browser's History → Recently Closed Tabs or Recently Closed Windows. Tabview's recovery cannot recover the original page when the browser only supplied `about:blank`.
+
 ![Tabview dashboard with browser group badges](docs/screenshots/dashboard.png)
 
 ![Tabs grouped by date opened](docs/screenshots/date-opened.png)

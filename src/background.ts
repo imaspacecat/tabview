@@ -11,8 +11,18 @@ const dashboardUrl = browser.runtime.getURL('index.html');
 interface Metadata { key: string; openedAt?: number }
 const metadata = new Map<number, Promise<Metadata>>();
 
-function isManaged(tab: browser.tabs.Tab): tab is browser.tabs.Tab & { id: number; windowId: number } {
+function isInScope(tab: browser.tabs.Tab): tab is browser.tabs.Tab & { id: number; windowId: number } {
   return tab.id !== undefined && tab.windowId !== undefined && !tab.incognito && !tab.url?.startsWith(dashboardUrl);
+}
+
+function hasKnownUrl(url: string | undefined): boolean {
+  // Zen's window-sync mirrors can report about:blank for a real tab. Closing
+  // that mirror closes the original too, and this URL cannot recover it.
+  return !!url?.trim() && !/^about:blank(?:[?#]|$)/i.test(url.trim());
+}
+
+function isManaged(tab: browser.tabs.Tab): tab is browser.tabs.Tab & { id: number; windowId: number } {
+  return isInScope(tab) && hasKnownUrl(tab.url);
 }
 
 async function getMetadata(id: number, created = false): Promise<Metadata> {
@@ -42,11 +52,16 @@ async function record(tab: browser.tabs.Tab): Promise<TabRecord> {
   };
 }
 
-async function listTabs(): Promise<TabRecord[]> {
-  const tabs = (await browser.tabs.query({})).filter(isManaged);
-  const records = await Promise.allSettled(tabs.map(record));
-  return records.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
+async function readTabs(): Promise<Pick<Snapshot, 'tabs' | 'unavailableTabs'>> {
+  const tabs = (await browser.tabs.query({})).filter(isInScope);
+  const records = await Promise.allSettled(tabs.filter(isManaged).map(record));
+  return {
+    tabs: records.flatMap(result => result.status === 'fulfilled' ? [result.value] : []),
+    unavailableTabs: tabs.filter(tab => !hasKnownUrl(tab.url)).length,
+  };
 }
+
+async function listTabs(): Promise<TabRecord[]> { return (await readTabs()).tabs; }
 
 const recovery = new RecoveryService({
   list: listTabs,
@@ -55,6 +70,7 @@ const recovery = new RecoveryService({
   load: async () => (await browser.storage.local.get(RECOVERY))[RECOVERY] ?? [] as RecoveryBatch[],
   save: batches => browser.storage.local.set({ [RECOVERY]: batches }),
   reopen: async (tab, fallbackWindowId) => {
+    if (!hasKnownUrl(tab.url)) throw new Error('The original URL was unavailable. Use the browser’s Recently Closed Tabs or Windows to recover it.');
     let windowId = fallbackWindowId;
     try { await browser.windows.get(tab.windowId); windowId = tab.windowId; } catch {}
     const container = tab.cookieStoreId && tab.cookieStoreId !== 'firefox-default' ? tab.cookieStoreId : undefined;
@@ -139,7 +155,7 @@ async function handle(request: Request): Promise<unknown> {
         catch { groupingAvailable = false; }
       }
       return {
-        tabs: await listTabs(),
+        ...await readTabs(),
         preferences: (await browser.storage.local.get(PREFERENCES))[PREFERENCES] ?? DEFAULT_PREFERENCES,
         groupingAvailable, browserGroups, groupWindows: windows.map(window => ({ id: window.id! })),
         containers: await browser.permissions.contains({ permissions: ['cookies'] }),

@@ -34,7 +34,7 @@ export interface RecoveryEntry {
 export interface RecoveryBatch { id: string; createdAt: number; entries: RecoveryEntry[] }
 export interface CloseResult { closed: number; skipped: number; failed: number; interrupted: boolean }
 export interface RestoreResult { reopened: number; failed: number }
-export interface Snapshot { tabs: TabRecord[]; preferences: Preferences; containers: boolean; groupingAvailable?: boolean; browserGroups?: BrowserGroup[]; groupWindows?: { id: number }[] }
+export interface Snapshot { tabs: TabRecord[]; unavailableTabs?: number; preferences: Preferences; containers: boolean; groupingAvailable?: boolean; browserGroups?: BrowserGroup[]; groupWindows?: { id: number }[] }
 export type Request =
   | { type: 'snapshot' }
   | { type: 'group-tabs'; targets: CloseTarget[]; destination: GroupDestination }
