@@ -171,15 +171,18 @@ function windowOptions(): void {
   if (windowSelect.value !== previous) clearSelection();
 }
 
+let closing = false;
 let refreshing = false;
 let refreshAgain = false;
 async function refresh(): Promise<void> {
+  if (closing) return;
   if (dragSelection.pending() || refreshing) { refreshAgain = true; return; }
   refreshing = true;
   try {
     do {
       refreshAgain = false;
       const snapshot = await request<Snapshot>({ type: 'snapshot' });
+      if (closing) return;
       if (dragSelection.pending()) { refreshAgain = true; return; }
       tabs = snapshot.tabs;
       const unavailable = snapshot.unavailableTabs ?? 0;
@@ -253,14 +256,14 @@ element('close-selected').addEventListener('click', () => {
 });
 async function closeTargets(targets: CloseTarget[], options: typeof previewOptions): Promise<void> {
   if (busy) return;
-  busy = true;
+  closing = busy = true;
   closeDialog.querySelectorAll<HTMLButtonElement>('button').forEach(button => { button.disabled = true; });
   try {
     const result = await request<CloseResult>({ type: 'close', targets, ...options });
     clearSelection(); closeDialog.close();
     status(`${result.closed} closed · ${result.skipped} skipped · ${result.failed} failed.${result.interrupted ? ' Recovery storage failed; closing stopped. Check Recovery for interrupted entries.' : ''}`);
   } catch (error) { status(`Closing stopped: ${error instanceof Error ? error.message : String(error)}`); closeDialog.close(); }
-  finally { busy = false; closeDialog.querySelectorAll<HTMLButtonElement>('button').forEach(button => { button.disabled = false; }); await refresh(); results.focus({ preventScroll: true }); }
+  finally { closing = busy = false; closeDialog.querySelectorAll<HTMLButtonElement>('button').forEach(button => { button.disabled = false; }); await refresh(); results.focus({ preventScroll: true }); }
 }
 element('confirm-close').addEventListener('click', () => { void closeTargets(preview, previewOptions); });
 

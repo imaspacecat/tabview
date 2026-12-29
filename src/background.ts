@@ -66,7 +66,17 @@ async function listTabs(): Promise<TabRecord[]> { return (await readTabs()).tabs
 const recovery = new RecoveryService({
   list: listTabs,
   get: async id => record(await browser.tabs.get(id)),
-  remove: id => browser.tabs.remove(id),
+  remove: async ids => {
+    // A rejected bulk request may still have removed some tabs.
+    try {
+      await browser.tabs.remove(ids);
+      return new Map();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const remaining = new Set((await browser.tabs.query({})).map(tab => tab.id));
+      return new Map(ids.filter(id => remaining.has(id)).map(id => [id, message]));
+    }
+  },
   load: async () => (await browser.storage.local.get(RECOVERY))[RECOVERY] ?? [] as RecoveryBatch[],
   save: batches => browser.storage.local.set({ [RECOVERY]: batches }),
   reopen: async (tab, fallbackWindowId) => {
@@ -105,11 +115,17 @@ const groupAPI = groupingAPI();
 if (groupAPI) for (const event of [groupAPI.groups.onCreated, groupAPI.groups.onUpdated, groupAPI.groups.onRemoved, groupAPI.groups.onMoved]) event.addListener(changed);
 const ports = new Set<browser.runtime.Port>();
 let changeTimer: ReturnType<typeof setTimeout> | undefined;
+function notifyDashboards(exceptTab?: number): void {
+  clearTimeout(changeTimer);
+  changeTimer = undefined;
+  for (const port of ports) {
+    if (exceptTab !== undefined && port.sender?.tab?.id === exceptTab) continue;
+    try { port.postMessage({ type: 'changed' }); } catch { ports.delete(port); }
+  }
+}
 function changed(): void {
   clearTimeout(changeTimer);
-  changeTimer = setTimeout(() => {
-    for (const port of ports) { try { port.postMessage({ type: 'changed' }); } catch { ports.delete(port); } }
-  }, 100);
+  changeTimer = setTimeout(notifyDashboards, 100);
 }
 browser.runtime.onConnect.addListener(port => {
   if (port.name !== 'tabview') return;
@@ -142,7 +158,7 @@ function validatePreferences(value: Preferences): Preferences {
   return { ...value, keybindings: validateBindings(value.keybindings) };
 }
 
-async function handle(request: Request): Promise<unknown> {
+async function handle(request: Request, senderTab?: number): Promise<unknown> {
   await ready;
   switch (request.type) {
     case 'snapshot': {
@@ -198,7 +214,13 @@ async function handle(request: Request): Promise<unknown> {
       await browser.storage.local.set({ [PREFERENCES]: validatePreferences(request.preferences) });
       return null;
     });
-    case 'close': return serialize(() => recovery.close(request.targets, request.includePinned, request.includeAudible));
+    case 'close': return serialize(async () => {
+      try { return await recovery.close(request.targets, request.includePinned, request.includeAudible); }
+      finally {
+        // The requesting dashboard already refreshes when the operation finishes.
+        if (changeTimer !== undefined) notifyDashboards(senderTab);
+      }
+    });
     case 'recovery': return serialize(() => recovery.reconcile().then(async () => (await browser.storage.local.get(RECOVERY))[RECOVERY] ?? []));
     case 'restore': return serialize(() => recovery.restore(request.id, request.windowId));
     case 'delete-batch': return serialize(() => recovery.delete(request.id));
@@ -208,5 +230,5 @@ async function handle(request: Request): Promise<unknown> {
 
 browser.runtime.onMessage.addListener((request: Request, sender) => {
   if (sender.id !== browser.runtime.id || sender.url?.split('?')[0] !== dashboardUrl) return;
-  return handle(request).then(value => ({ ok: true, value }) satisfies Response<unknown>, error => ({ ok: false, error: error instanceof Error ? error.message : String(error) }) satisfies Response<unknown>);
+  return handle(request, sender.tab?.id).then(value => ({ ok: true, value }) satisfies Response<unknown>, error => ({ ok: false, error: error instanceof Error ? error.message : String(error) }) satisfies Response<unknown>);
 });

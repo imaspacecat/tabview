@@ -16,10 +16,13 @@ function harness(tabs: TabRecord[]) {
   const gateway: RecoveryGateway = {
     list: async () => [...live.values()],
     get: async id => { const tab = live.get(id); if (!tab) throw new Error('No tab'); return { ...tab }; },
-    remove: async id => {
-      assert.ok(stored.some(batch => batch.entries.some(entry => entry.tab.id === id && entry.status === 'pending')), 'journal must precede close');
-      if (id === failRemove) throw new Error('Browser refused to close');
-      removed.push(id); live.delete(id);
+    remove: async ids => {
+      for (const id of ids) {
+        assert.ok(stored.some(batch => batch.entries.some(entry => entry.tab.id === id && entry.status === 'pending')), 'journal must precede close');
+        if (id === failRemove) continue;
+        removed.push(id); live.delete(id);
+      }
+      return ids.includes(failRemove) ? new Map([[failRemove, 'Browser refused to close']]) : new Map();
     },
     reopen: async tab => { if (failReopen) throw new Error('Container unavailable'); reopened.push(tab.id); return 100 + tab.id; },
     load: async () => structuredClone(stored),
@@ -115,4 +118,19 @@ test('journal retains only 20 batches and supports deletion', async () => {
   assert.equal(h.stored()[19].entries[0].tab.id, 2);
   await h.service.delete(h.stored()[0].id);
   assert.equal(h.stored().length, 19);
+});
+
+test('bulk close checkpoints groups and stops before the next group on storage failure', async () => {
+  const records = Array.from({ length: 25 }, (_, i) => tab(i + 1));
+  const h = harness(records);
+  h.failSaveAt(3);
+  const result = await h.service.close(targets(records), false, false);
+  assert.equal(result.interrupted, true);
+  assert.equal(result.closed, 9);
+  assert.equal(h.live.size, 16);
+  await h.service.reconcile();
+  const statuses = h.stored()[0].entries.map(entry => entry.status);
+  assert.equal(statuses.filter(status => status === 'closed').length, 1);
+  assert.equal(statuses.filter(status => status === 'uncertain').length, 8);
+  assert.equal(statuses.filter(status => status === 'failed').length, 16);
 });

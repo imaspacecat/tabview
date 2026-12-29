@@ -34,7 +34,7 @@ test('background reconciles browser state, survives a fresh process, and guards 
       tabs: {
         query: async () => [...live.values()].map(tab => ({ ...tab })),
         get: async (id: number) => { const tab = live.get(id); if (!tab) throw new Error('Tab not found'); return { ...tab }; },
-        remove: async (id: number) => { live.delete(id); sessionValues.delete(id); onRemoved.emit(id); },
+        remove: async (ids: number[]) => { for (const id of ids) { live.delete(id); sessionValues.delete(id); onRemoved.emit(id); } },
         update: async (id: number) => live.get(id),
         create: async (properties: browser.tabs._CreateCreateProperties) => {
           const created = raw(nextId++, properties);
@@ -133,6 +133,22 @@ test('background reconciles browser state, survives a fresh process, and guards 
   assert.equal(blankRestore.reopened, 0);
   assert.equal(blankRestore.failed, 1);
   assert.equal(live.size, count, 'old mirror recovery must not create a misleading blank tab');
+
+  for (const id of [101, 102, 103]) live.set(id, raw(id, { favIconUrl: 'data:image/png;base64,AAAA' }));
+  const targets = (await background.rpc<Snapshot>({ type: 'snapshot' })).tabs.filter(tab => tab.id >= 101);
+  const calls: number[][] = [];
+  const remove = background.api.tabs.remove;
+  background.api.tabs.remove = async ids => {
+    calls.push([...ids]);
+    await remove(ids.slice(0, 1));
+    if (ids.length > 1) throw new Error('Partial removal');
+  };
+  const bulk = await background.rpc({ type: 'close', targets, includePinned: false, includeAudible: false });
+  assert.deepEqual(calls, [[101], [102, 103]]);
+  assert.deepEqual(bulk, { closed: 2, failed: 1, skipped: 0, interrupted: false });
+  const history = await background.rpc<{ entries: { tab: TabRecord; status: string }[] }[]>({ type: 'recovery' });
+  assert.deepEqual(history[0].entries.map(entry => entry.status), ['closed', 'closed', 'failed']);
+  assert.ok(history[0].entries.every(entry => !entry.tab.favIconUrl));
 });
 
 test('native grouping validates scope, moves across windows, unpins, names new groups, and reports naming failures', async () => {
